@@ -2,7 +2,7 @@
 
 **A GitHub Action you use was compromised. Which of your runs executed it, can you prove it, and which secrets do you rotate first?**
 
-`gh exposed` answers that in one command, across every repository in your organization, from GitHub's own run history and logs.
+`gh exposed` answers that in one command, across every repository your token can see in an organization, from GitHub's own run history and logs.
 
 [![ci](https://github.com/hseinmoussa/gh-exposed/actions/workflows/ci.yml/badge.svg)](https://github.com/hseinmoussa/gh-exposed/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/hseinmoussa/gh-exposed)](https://github.com/hseinmoussa/gh-exposed/releases)
@@ -48,21 +48,21 @@ POSSIBLE  run 14012399999  .github/workflows/a.yml  pull_request on -  started 2
 
 ## Why this exists
 
-Tag-rewrite attacks on GitHub Actions keep happening: [tj-actions/changed-files](https://github.com/advisories/GHSA-mrrh-fwg8-r2c3) and [reviewdog](https://github.com/advisories/GHSA-qmg3-hpqr-gqvc) in March 2025, [xygeni-action](https://github.com/advisories/GHSA-f8q5-h5qh-33mh) and [trivy-action](https://github.com/advisories/GHSA-69fq-xp46-6x23) in March 2026. Every advisory ends with the same instruction: *review your workflow runs from the exposure window and rotate the secrets they could read.* Nobody tells you how. Doing it by hand means opening run after run, reading logs, decoding base64 and guessing which secrets each job had.
+Tag-rewrite attacks on GitHub Actions keep happening: [tj-actions/changed-files](https://github.com/advisories/GHSA-mrrh-fwg8-r2c3) and [reviewdog](https://github.com/advisories/GHSA-qmg3-hpqr-gqvc) in March 2025, [xygeni-action](https://github.com/advisories/GHSA-f8q5-h5qh-33mh) and [trivy-action](https://github.com/advisories/GHSA-69fq-xp46-6x23) in March 2026. Most of these advisories tell you to check your workflow runs from the exposure window and rotate the secrets they could read, and some include commands or indicators to look for. The checking itself is manual: open each run, read its log, decode any base64, and work out which secrets each job had. `gh exposed` automates that.
 
 Tools like [zizmor](https://github.com/zizmorcore/zizmor), [pinact](https://github.com/suzuki-shunsuke/pinact) and [Harden-Runner](https://github.com/step-security/harden-runner) help you **prevent** or **detect** the next one. `gh exposed` is for **the day after**: the incident has happened and you need an answer.
 
 ## What it does
 
-- **Finds every run in the exposure window** across one repository, an organization or a user, and reads the workflow file **at the commit that ran** (today's file is usually already fixed).
-- **Follows the whole chain**: composite actions, local actions and reusable workflows, nested, with cycle detection. A compromised action three levels deep is still found, and the report shows the path (`ci.yml:12 -> setup/action.yml:4`).
+- **Finds every run in the exposure window** across one repository, an organization or a user, and reads the workflow file **at the commit that ran** (today's file may already be fixed).
+- **Follows the whole chain**: composite actions, local actions and reusable workflows, nested up to 8 levels, with cycle detection. A compromised action three levels deep is still found, and the report shows the path (`ci.yml:12 -> setup/action.yml:4`).
 - **Proves it from the logs.** The runner logs the exact commit it downloaded for every action (`Download action repository 'x@v45' (SHA:...)`). A malicious SHA there means **confirmed**. A clean SHA, when the advisory lists every malicious commit, **clears** the run.
-- **Finds dumped secrets.** It decodes the double-base64 memory dumps that the tj-actions and reviewdog payloads printed into logs and reports the secret **names** inside. It never prints, stores or returns secret values.
-- **Builds the rotation list.** It names the secrets each affected job could actually read (by name, plus `secrets: inherit`, `toJSON(secrets)` and dynamic `secrets[...]`), skips fork pull requests (no secrets), skips `GITHUB_TOKEN` (revoked when the job ends), and ranks secrets: **critical** (value is in a log, or in a public log), **high** (confirmed run), **medium** (possible run).
+- **Finds dumped secrets.** It decodes base64 memory dumps in the format the tj-actions payload printed into logs, and reports the secret **names** inside. It never prints, stores or returns secret values.
+- **Builds the rotation list.** It names the secrets each affected job could actually read (by name, plus `secrets: inherit`, `toJSON(secrets)` and dynamic `secrets[...]`), skips fork pull requests in public repositories (GitHub gives them no secrets), skips `GITHUB_TOKEN` (revoked when the job ends), and ranks secrets: **critical** (value is in a log, or in a public log), **high** (confirmed run), **medium** (possible run).
 - **Knows the real incidents**, each sourced from its GitHub advisory: windows, malicious SHAs, refs that were never moved, and indicators of compromise. For a new incident, pass `--action`, `--since` and `--until` yourself.
 - **Never calls an incomplete scan clean.** GitHub deletes old run records, so for an older incident an empty run list proves nothing: gh-exposed detects that and checks the workflow files as they were at the end of the window instead. A repository or run it could not read is reported, and the exit code is `1`, not `0`.
 - **Works in CI**: text, Markdown or JSON output, and exit codes (`0` clean, `2` possible, `3` confirmed, `1` error or incomplete).
-- **Small and auditable**: one Go binary, one dependency (`gopkg.in/yaml.v3`), read-only API calls, and signed build provenance on every release.
+- **Small and auditable**: one Go binary, one dependency (`gopkg.in/yaml.v3`), read-only API calls, and signed build provenance on releases from v0.1.1.
 
 ## Install
 
@@ -76,7 +76,7 @@ This needs the [GitHub CLI](https://cli.github.com). Or install with Go:
 go install github.com/hseinmoussa/gh-exposed@latest
 ```
 
-To verify a downloaded release binary was built by this repository's release workflow (releases made while the repository is public; earlier ones carry no attestation):
+To verify a downloaded release binary was built by this repository's release workflow (v0.1.1 and later; v0.1.0 has no attestation):
 
 ```bash
 gh attestation verify <path-to-downloaded-binary> --repo hseinmoussa/gh-exposed
@@ -162,9 +162,9 @@ The token comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`. Ever
 
 ## Limits
 
-- **Logs expire, and so do runs.** GitHub keeps run logs for 90 days by default and at most 400, and in testing it no longer listed runs from early 2025 at all. Runs without logs can only be judged from their workflow files, so they stay **possible**. When the run history does not reach the window, gh-exposed reads the workflows on the default branch as they were at the end of the window and flags each one that used the action; it cannot tell how many times, or whether, such a workflow ran in the window, and it does not see other branches.
+- **Logs expire, and so do runs.** GitHub keeps run logs for 90 days by default and at most 400, and in testing (November 2026) it listed no runs from March 2025 for the four repositories checked. Runs without logs can only be judged from their workflow files, so they stay **possible**. When the run history does not reach the window, gh-exposed reads the workflows on the default branch as they were at the end of the window and flags each one that used the action; it cannot tell how many times, or whether, such a workflow ran in the window, and it does not see other branches.
 - **Tags have no history.** A composite action reached through a movable ref is expanded from that ref's content *today*. A nested call the attacker added and later removed is invisible in the files. `--deep` reads every run's log to catch it while logs exist.
-- **Pull requests** run the workflow from the merge commit; gh-exposed reads it at the pull request's head commit, which almost always holds the same workflow.
+- **Pull requests** run the workflow from the merge commit; gh-exposed reads it at the pull request's head commit, which can differ if the base branch changed the workflow.
 - **Local actions inside another repository's reusable workflow** are read from that workflow's repository; at run time GitHub may resolve them against the caller's checkout instead.
 - **Refs are judged as they are today.** Whether a ref is a branch or a tag is read now; a name that was both during the window and lost its tag in the clean-up is treated as a branch.
 - **Runs deleted by hand** are invisible. If a repository deleted its runs from the window but kept older ones, the history check cannot tell; use `usage` and the workflow history to check by hand.
